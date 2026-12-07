@@ -1,8 +1,9 @@
 """One-click load flow report (PDF).
 
 First page: settings, result, losses and power balance, voltages with the voltage profile chart,
-limit violations, the most loaded branches and the Q-limit notes. Then an appendix with the
-result of every bus. Built as HTML in a QTextDocument and printed with QPdfWriter (part of QtGui),
+limit violations, the most loaded branches and the Q-limit notes. Then the network diagram with
+the result (as in the Network diagram tab, with the user's bus positions and flow arrows) and an
+appendix with the result of every bus. Built as HTML in a QTextDocument and printed with QPdfWriter (part of QtGui),
 so nothing outside PySide6 is needed and it works the same in the .exe.
 """
 
@@ -16,7 +17,7 @@ import numpy as np
 import pandas as pd
 from PySide6.QtCharts import QChartView
 from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt, QUrl
-from PySide6.QtGui import QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument
+from PySide6.QtGui import QFont, QImage, QPageLayout, QPageSize, QPainter, QPdfWriter, QTextDocument, QTransform
 
 from .charts import profile_frame, voltage_profile_chart
 
@@ -25,6 +26,7 @@ MAX_VIOLATIONS = 25
 PAGE_WIDTH = 720.0                   # page width in document pixels; scaled to the A4 text width
 CHART_W, CHART_H = 700, 280          # chart size on the page (document pixels)
 CHART_SCALE = 3                      # rendered at 3x for a sharp image in the PDF
+DIAGRAM_W, DIAGRAM_H = 700, 900      # largest size of the network diagram on its page
 
 
 def chart_image(chart, w: int = CHART_W, h: int = CHART_H, scale: int = CHART_SCALE) -> QImage:
@@ -74,8 +76,26 @@ def most_loaded_branches(result, n: int = TOP_BRANCHES) -> pd.DataFrame:
     return both.sort_values("loading_percent", ascending=False).head(n)
 
 
+def diagram_size(img_w: int, img_h: int) -> tuple[int, int]:
+    """Page size (document pixels) of a diagram image, keeping its shape."""
+    k = min(DIAGRAM_W / img_w, DIAGRAM_H / img_h)
+    return max(1, round(img_w * k)), max(1, round(img_h * k))
+
+
+def fit_diagram(img: QImage) -> tuple[QImage, tuple[int, int, bool]]:
+    """A wide diagram is turned by 90° (bottom of the drawing to the right) when that makes it
+    bigger on the portrait page. Returns the image to print and (width, height, turned)."""
+    w0, h0 = diagram_size(img.width(), img.height())
+    w1, h1 = diagram_size(img.height(), img.width())
+    if w1 * h1 > 1.2 * w0 * h0:
+        return img.transformed(QTransform().rotate(-90)), (w1, h1, True)
+    return img, (w0, h0, False)
+
+
 def report_html(case_name: str, case_file: str, options, result, q_limits_text: str,
-                comparison=None, created: dt.datetime | None = None) -> str:
+                comparison=None, created: dt.datetime | None = None,
+                diagram: tuple[int, int] | None = None) -> str:
+    """diagram: (width, height, rotated) of the network diagram image on its page, None to leave it out."""
     r, t = result, result.totals
     created = created or dt.datetime.now()
     ok = r.converged
@@ -148,6 +168,15 @@ def report_html(case_name: str, case_file: str, options, result, q_limits_text: 
         h.append("<h3>Generator Q limits</h3><ul>"
                  + "".join(f"<li>{escape(n)}</li>" for n in r.solver.notes) + "</ul>")
 
+    if diagram is not None:
+        w, hgt, rotated = diagram
+        h.append("<div style='page-break-before: always'></div>")
+        h.append("<h3>Network diagram" + (" (turned to fit the page)" if rotated else "") + "</h3>"
+                 "<p style='color:#555'>Arrows: direction of active power. Red bar: |V| outside its limits; "
+                 "red line: loading above 100 %; wider line: more loaded; dashed: out of service. "
+                 "Zoom into the PDF for details.</p>")
+        h.append(f"<p align=center><img src='diagram:net' width='{w}' height='{hgt}'></p>")
+
     # Appendix: every bus
     rows = []
     for row in b.itertuples(index=False):
@@ -166,10 +195,15 @@ def report_html(case_name: str, case_file: str, options, result, q_limits_text: 
 
 
 def save_report_pdf(path: str | Path, case_name: str, case_file: str, options, result, q_limits_text: str,
-                    comparison=None) -> Path:
+                    comparison=None, net=None, positions=None, show_p: bool = False) -> Path:
+    """net: also draw the network diagram (with `positions` of moved buses and, if show_p, MW labels)."""
     path = Path(path)
     chart, _ = voltage_profile_chart(result)
     image = chart_image(chart)
+    net_image = None
+    if net is not None:
+        from .diagram import diagram_image
+        net_image = diagram_image(net, result, positions, show_p)
     writer = QPdfWriter(str(path))
     writer.setPageSize(QPageSize(QPageSize.A4))
     writer.setPageMargins(QMarginsF(15, 15, 15, 15), QPageLayout.Millimeter)
@@ -185,6 +219,10 @@ def save_report_pdf(path: str | Path, case_name: str, case_file: str, options, r
     area = writer.pageLayout().paintRectPoints()
     doc.setPageSize(QSizeF(PAGE_WIDTH, PAGE_WIDTH * area.height() / area.width()))
     doc.addResource(QTextDocument.ImageResource, QUrl("chart:vprofile"), image)
-    doc.setHtml(report_html(case_name, case_file, options, result, q_limits_text, comparison))
+    size = None
+    if net_image is not None:
+        net_image, size = fit_diagram(net_image)
+        doc.addResource(QTextDocument.ImageResource, QUrl("diagram:net"), net_image)
+    doc.setHtml(report_html(case_name, case_file, options, result, q_limits_text, comparison, diagram=size))
     doc.print_(writer)
     return path

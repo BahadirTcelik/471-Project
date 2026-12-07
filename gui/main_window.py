@@ -40,6 +40,16 @@ def resource_path(relative: str) -> Path:
     return Path(base) / relative
 
 
+def layout_file_for(case_path: Path) -> Path:
+    """Where the moved diagram positions of a case are kept: next to the case file, except for the
+    examples inside the .exe (a temporary folder), whose layouts go to the user's home folder."""
+    case_path = Path(case_path).resolve()
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle and Path(bundle).resolve() in case_path.parents:
+        return Path.home() / ".ee471_loadflow" / "layouts" / f"{case_path.stem}.layout.json"
+    return case_path.with_name(case_path.stem + ".layout.json")
+
+
 def make_view(model, editable=False) -> QTableView:
     v = QTableView()
     v.setModel(model)
@@ -201,6 +211,7 @@ class MainWindow(QMainWindow):
 
         # Network diagram: automatic single-line diagram, coloured with the result after a run
         self.diagram = NetworkDiagram()
+        self.diagram.status.connect(lambda msg: self.statusBar().showMessage(msg, 6000))
         self.result_tabs.insertTab(2, self.diagram, "Network diagram")
 
         self.messages = QTextBrowser()
@@ -269,6 +280,7 @@ class MainWindow(QMainWindow):
         self.ref_summary.set_frame(pd.DataFrame())
         self.ref_details.clear()
         self.ref_label.setText("Run a load flow to compare it with the reference results in the case file.")
+        self.diagram.set_layout_file(layout_file_for(path), net.name)
         self.diagram.show_network(net, None, refit=True)
         self.summary.setHtml(f"<b>{net.name}</b> loaded.<br>{net.summary()}<br><br>Press <b>Run</b>.")
         self._set_enabled(True)
@@ -283,6 +295,7 @@ class MainWindow(QMainWindow):
         if fn:
             save_case(self.net, fn)
             self.path = Path(fn)
+            self.diagram.set_layout_file(layout_file_for(self.path), self.net.name, keep_positions=True)
             self._update_title()
             self.statusBar().showMessage(f"Saved {fn}", 5000)
 
@@ -336,7 +349,8 @@ class MainWindow(QMainWindow):
         try:
             save_report_pdf(fn, self.net.name, self.path.name if self.path else "(not saved)",
                             self.run_options, self.result,
-                            self._q_limit_text().replace(" (see Messages)", ""), self.comparison)
+                            self._q_limit_text().replace(" (see Messages)", ""), self.comparison,
+                            net=self.net, positions=self.diagram.positions, show_p=self.diagram.show_p)
         except OSError as e:
             QMessageBox.critical(self, "Cannot save report", str(e))
             return
