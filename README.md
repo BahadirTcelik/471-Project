@@ -53,8 +53,6 @@ build_exe.bat                          :: standalone release\EE471LoadFlow.exe (
 The Windows executable is larger than GitHub's 100 MB file limit, so it is not in the repository:
 download it from the repository's **Releases** page, or build it with `build_exe.bat`.
 
-Review demo script and likely questions: [DEMO.md](DEMO.md).
-
 ## Structure
 
 ```
