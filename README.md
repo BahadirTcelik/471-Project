@@ -12,7 +12,7 @@ pip install -r requirements.txt
 
 python main.py                         :: user interface
 python main.py cases\json\ieee14.json  :: open a case directly
-python -m pytest -q                    :: 121 tests, all cases against the reference results
+python -m pytest -q                    :: 156 tests, all cases against the reference results
 python benchmark.py                    :: NR vs Fast Decoupled XB/BX table (iterations, time)
 run_app.bat                            :: double-click: creates .venv, installs packages, starts the UI
 build_exe.bat                          :: standalone release\EE471LoadFlow.exe (tests run first)
@@ -35,8 +35,16 @@ build_exe.bat                          :: standalone release\EE471LoadFlow.exe (
 4. Results: bus voltages (pu, degrees) as a table and as a **voltage profile** chart (|V| per bus with
    the allowed min/max_vm_pu band, buses outside it in red, angles beside it; hover a dot for the bus
    name and values), line and transformer flows/losses/loadings, generator and
-   slack powers, loads/shunts, convergence plot, limit violations (red rows), and — while the case is
-   unmodified — a comparison with the reference results in the file.
+   slack powers, loads/shunts, convergence plot and limit violations (red rows).
+   The **Network diagram** tab draws the system as an angular single-line diagram, computed from the
+   topology alone (rows by distance from the slack, right-angle wiring): bus bars with |V|, generators,
+   the external grid, loads, shunts, lines and transformers. After a run, bars outside their limits
+   turn red, lines get wider with loading and red above 100 %, outages are dashed; hover for values.
+   The **Reference check** tab compares the result with the Result_* tables stored in the case file:
+   a verdict, the largest difference of each of 34 quantities (losses, bus voltages and powers, branch
+   flows, currents and loadings, source, load and shunt powers) with where it occurs, and every element
+   side by side (ours, reference, difference; red rows differ). It is skipped once the case is edited,
+   and warns that differences are expected when generator Q limits are enforced.
    The summary shows the **total active (MW) and reactive (MVAR) losses**.
 5. **File → Save case as…** writes the modified system; **Export results to Excel** writes all results;
    **Save report (PDF)** (Ctrl+R) writes a one-click report: settings, result, losses and power balance,
@@ -59,9 +67,12 @@ loadflow/                 calculation code (no user interface code, fully tested
   fdlf.py                 Fast Decoupled solver, XB and BX versions (B' and B'' factorized once)
   results.py              flows, currents, loadings, losses, limit checks
   solver.py               run_load_flow(): method selection, generator Q limits (PV↔PQ loop)
+  compare.py              comparison with the reference results stored in the case file
 gui/                      PySide6 user interface
   main_window.py          window, menus, solver panel, result tabs, convergence chart
   charts.py               voltage profile charts (|V| with limit band, angles)
+  diagram_layout.py       automatic single-line diagram layout (rows, ordering, right-angle routing)
+  diagram.py              Network diagram tab (draws the layout with Qt, results, tooltips)
   report.py               one-click PDF report (QTextDocument + QPdfWriter, no extra packages)
   table_models.py         editable table model for input tables, read-only model for results
   dialogs.py              "Add element" form generated from the schema

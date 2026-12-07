@@ -6,13 +6,17 @@ All numbers below were produced by the tool itself (flat start, tolerance 1e-8 p
 
 1. **File → Open example → IEEE14**, press **Run** (F5), Newton-Raphson.
 2. Summary: converged in **4 iterations**; total losses **13.393 MW** and **30.122 MVAR**.
-3. **Reference check** tab: largest differences to the reference solution are ~6e-12 pu and ~4e-10°.
+3. **Reference check** tab: the green line says *all 34 quantities match* the reference solution in the
+   case file (largest differences ~6e-12 pu and ~4e-10°). The table lists each quantity with its largest
+   difference and where it occurs; the tabs below show every bus, line and transformer side by side.
 4. **Bus voltages** tab: Bus 6, 7 and 8 are red — they are above their 1.06 pu limit
    *in the given case itself*, not because of the tool. The **Voltage profile** tab shows the same at a
    glance: three red dots above the green band (hover a dot for its name and values).
+   The **Network diagram** tab shows the same three buses as red bars in the single-line diagram;
+   hover a bar, a line or a generator for its values.
 
 Say: "Every Result_* table in all five case files is reproduced: voltages within 1e-6 pu, powers and
-losses within 1e-4 MW. 121 automatic tests check this on every change."
+losses within 1e-4 MW. 156 automatic tests check this on every change."
 
 ## 2. Two methods — Compare methods (1.5 min)
 
