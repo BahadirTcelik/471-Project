@@ -11,6 +11,7 @@ pytest.importorskip("PySide6.QtCharts")
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from gui.report import _fmt, most_loaded_branches, report_html, save_report_pdf  # noqa: E402
+from loadflow.compare import compare_with_reference  # noqa: E402
 from loadflow import load_case  # noqa: E402
 from loadflow.newton import SolverOptions  # noqa: E402
 from loadflow.solver import run_load_flow  # noqa: E402
@@ -57,3 +58,12 @@ def test_pdf_is_written(tmp_path):
 def test_no_negative_zero():
     assert _fmt(-0.0001) == "0.00" and _fmt(-0.004, 2) == "0.00" and _fmt(-0.006, 2) == "-0.01"
     assert _fmt(float("nan")) == "–"
+
+
+def test_report_states_the_reference_check():
+    opts = SolverOptions()
+    net = load_case(CASES / "ieee14.json")
+    res = run_load_flow(net, opts)
+    cmp = compare_with_reference(net, res, case_unmodified=True)
+    html = report_html("IEEE 14", "ieee14.json", opts, res, "not enforced", cmp)
+    assert "Reference check:" in html and "All 34 quantities match" in html
