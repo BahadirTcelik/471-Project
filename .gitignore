@@ -13,3 +13,6 @@ dist/
 # The .exe is >100 MB (GitHub limit): upload it as a GitHub Release asset instead
 release/
 *.exe
+
+# diagram positions moved by the user
+*.layout.json
