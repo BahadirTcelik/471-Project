@@ -12,7 +12,7 @@ pip install -r requirements.txt
 
 python main.py                         :: user interface
 python main.py cases\json\ieee14.json  :: open a case directly
-python -m pytest -q                    :: 156 tests, all cases against the reference results
+python -m pytest -q                    :: 168 tests, all cases against the reference results
 python benchmark.py                    :: NR vs Fast Decoupled XB/BX table (iterations, time)
 run_app.bat                            :: double-click: creates .venv, installs packages, starts the UI
 build_exe.bat                          :: standalone release\EE471LoadFlow.exe (tests run first)
@@ -39,7 +39,13 @@ build_exe.bat                          :: standalone release\EE471LoadFlow.exe (
    The **Network diagram** tab draws the system as an angular single-line diagram, computed from the
    topology alone (rows by distance from the slack, right-angle wiring): bus bars with |V|, generators,
    the external grid, loads, shunts, lines and transformers. After a run, bars outside their limits
-   turn red, lines get wider with loading and red above 100 %, outages are dashed; hover for values.
+   turn red, lines get wider with loading and red above 100 %, outages are dashed, and an arrow on
+   every branch shows the direction of its active power (tick **P values (MW)** to write the MW sent
+   next to it); hover for values.
+   Drag a bus to move it: it snaps to the grid (whole rows, half-slot steps), slides aside if another
+   bar is in the way, and the wires are re-routed while you drag. The positions are saved next to the
+   case as `<case>.layout.json` (examples opened from the .exe: in `~/.ee471_loadflow/layouts`) and
+   come back the next time the case is opened; **Auto layout** returns to the automatic drawing.
    The **Reference check** tab compares the result with the Result_* tables stored in the case file:
    a verdict, the largest difference of each of 34 quantities (losses, bus voltages and powers, branch
    flows, currents and loadings, source, load and shunt powers) with where it occurs, and every element
@@ -48,7 +54,8 @@ build_exe.bat                          :: standalone release\EE471LoadFlow.exe (
    The summary shows the **total active (MW) and reactive (MVAR) losses**.
 5. **File → Save case as…** writes the modified system; **Export results to Excel** writes all results;
    **Save report (PDF)** (Ctrl+R) writes a one-click report: settings, result, losses and power balance,
-   voltage profile, limit violations, most loaded branches, Q-limit notes, and every bus in an appendix.
+   voltage profile, limit violations, most loaded branches, Q-limit notes, the network diagram with the
+   flow arrows (your bus positions; turned on its page when that makes it bigger), and every bus in an appendix.
 
 The Windows executable is larger than GitHub's 100 MB file limit, so it is not in the repository:
 download it from the repository's **Releases** page, or build it with `build_exe.bat`.
@@ -69,8 +76,8 @@ loadflow/                 calculation code (no user interface code, fully tested
 gui/                      PySide6 user interface
   main_window.py          window, menus, solver panel, result tabs, convergence chart
   charts.py               voltage profile charts (|V| with limit band, angles)
-  diagram_layout.py       automatic single-line diagram layout (rows, ordering, right-angle routing)
-  diagram.py              Network diagram tab (draws the layout with Qt, results, tooltips)
+  diagram_layout.py       single-line diagram layout (rows, ordering, right-angle routing, moved buses)
+  diagram.py              Network diagram tab (Qt drawing, results, flow arrows, dragging, image for the report)
   report.py               one-click PDF report (QTextDocument + QPdfWriter, no extra packages)
   table_models.py         editable table model for input tables, read-only model for results
   dialogs.py              "Add element" form generated from the schema
