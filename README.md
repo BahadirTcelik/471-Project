@@ -1,0 +1,106 @@
+# EE471 Load Flow Tool
+
+Load flow tool (Newton–Raphson and Fast Decoupled, XB and BX) with a PySide6 user interface, for the METU
+EE471 Power System Analysis I 2026–2027 Fall term project.
+
+## Setup and running
+
+```bat
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+
+python main.py                         :: user interface
+python main.py cases\json\ieee14.json  :: open a case directly
+python -m pytest -q                    :: 121 tests, all cases against the reference results
+python benchmark.py                    :: NR vs Fast Decoupled XB/BX table (iterations, time)
+run_app.bat                            :: double-click: creates .venv, installs packages, starts the UI
+build_exe.bat                          :: standalone release\EE471LoadFlow.exe (tests run first)
+```
+
+## Using the tool
+
+1. **File → Open case…** (or **Open example**) loads a JSON case.
+2. The upper tabs show the input tables. **Double-click a cell** to edit it, tick `in_service` to switch
+   a line or transformer on/off, use **Add …** / **Delete selected** to add or remove elements.
+   Bus names are chosen from a drop-down; invalid values are rejected with a message.
+   **Tools → Scale all loads** multiplies every load by a factor.
+3. Choose the method (**Newton-Raphson**, **Fast Decoupled (XB)** or **Fast Decoupled (BX)**), tolerance
+   and maximum iterations on the right and press **Run** (F5). If Fast Decoupled does not converge, the
+   message names the branch with the highest R/X ratio and the tool offers to solve with Newton-Raphson.
+   Tick **Enforce generator Q limits** to switch PV buses whose generators exceed `min/max_q_mvar`
+   to PQ (Q fixed at the limit; off by default because the reference results do not apply limits).
+   A bus held at Q_max whose voltage later rises above its set point (or at Q_min, below it) returns to PV.
+   **Compare methods** solves with all three methods and plots the convergence curves on one chart.
+4. Results: bus voltages (pu, degrees) as a table and as a **voltage profile** chart (|V| per bus with
+   the allowed min/max_vm_pu band, buses outside it in red, angles beside it; hover a dot for the bus
+   name and values), line and transformer flows/losses/loadings, generator and
+   slack powers, loads/shunts, convergence plot, limit violations (red rows), and — while the case is
+   unmodified — a comparison with the reference results in the file.
+   The summary shows the **total active (MW) and reactive (MVAR) losses**.
+5. **File → Save case as…** writes the modified system; **Export results to Excel** writes all results;
+   **Save report (PDF)** (Ctrl+R) writes a one-click report: settings, result, losses and power balance,
+   voltage profile, limit violations, most loaded branches, Q-limit notes, and every bus in an appendix.
+
+The Windows executable is larger than GitHub's 100 MB file limit, so it is not in the repository:
+download it from the repository's **Releases** page, or build it with `build_exe.bat`.
+
+Review demo script and likely questions: [DEMO.md](DEMO.md).
+
+## Structure
+
+```
+loadflow/                 calculation code (no user interface code, fully tested)
+  schema.py               table and column definitions of the case format
+  network.py              network model: tables, editing, bus types, validation
+  case_io.py              read / write JSON case files
+  ybus.py                 per-unit element models, Ybus, islands, specified injections
+  newton.py               Newton–Raphson solver (sparse Jacobian + textbook version for checking)
+  fdlf.py                 Fast Decoupled solver, XB and BX versions (B' and B'' factorized once)
+  results.py              flows, currents, loadings, losses, limit checks
+  solver.py               run_load_flow(): method selection, generator Q limits (PV↔PQ loop)
+gui/                      PySide6 user interface
+  main_window.py          window, menus, solver panel, result tabs, convergence chart
+  charts.py               voltage profile charts (|V| with limit band, angles)
+  report.py               one-click PDF report (QTextDocument + QPdfWriter, no extra packages)
+  table_models.py         editable table model for input tables, read-only model for results
+  dialogs.py              "Add element" form generated from the schema
+main.py                   program start
+benchmark.py              NR vs Fast Decoupled (XB, BX) comparison table
+tests/                    pytest: case I/O, Ybus, NR, Fast Decoupled, Q limits, all Result_* tables,
+                          edge cases (no reactance, high R/X, limits given the wrong way round)
+cases/json/               IEEE 14/30/57/118/300 (course repository)
+```
+
+## Verification
+
+For all five cases the tool reproduces every reference table in the case files:
+bus voltages within 1e-6 pu and 1e-5°, all powers and losses within 1e-4 MW/MVAR, currents within 1e-6 kA.
+All methods reach this accuracy from a flat start:
+
+| Case | NR iterations | NR time (ms) | FDLF XB iterations | FDLF XB time (ms) | FDLF BX iterations | FDLF BX time (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| IEEE 14 | 4 | 4.5 | 8 | 0.6 | 10 | 0.7 |
+| IEEE 30 | 4 | 4.8 | 8 | 0.7 | 9 | 0.7 |
+| IEEE 57 | 5 | 6.8 | 13 | 1.0 | 16 | 1.1 |
+| IEEE 118 | 4 | 6.0 | 11 | 1.1 | 9 | 1.0 |
+| IEEE 300 | 5 | 10.6 | 15 | 2.2 | 15 | 2.2 |
+
+(Solver time only, median of 25 runs; `python benchmark.py` reproduces it on your computer.)
+
+With generator Q limits enforced, IEEE 30 and 118 switch 5 and 6 buses to PQ and converge. IEEE 300
+has no solution with all limits enforced (23 PV buses exceed their limits; moving them towards the
+limits together collapses the voltages), and the tool reports this instead of diverged numbers.
+
+## Progress
+
+- [x] Case reading/writing, network model, editing, validation
+- [x] Ybus (lines, transformers with off-nominal taps, shunts), verified with reference voltages
+- [x] Newton–Raphson, verified on all cases
+- [x] Flows, losses, loadings, limit checks
+- [x] User interface
+- [x] Fast Decoupled load flow (XB), method comparison
+- [x] BX scheme for high R/X branches; branches without reactance; inverted limits detected
+- [x] Generator Q limits (PV→PQ switching, and back to PV when the voltage allows)
+- [ ] First review
+- [ ] Final .exe tested on a clean Windows 11 machine
