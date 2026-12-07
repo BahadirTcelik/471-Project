@@ -75,7 +75,7 @@ def most_loaded_branches(result, n: int = TOP_BRANCHES) -> pd.DataFrame:
 
 
 def report_html(case_name: str, case_file: str, options, result, q_limits_text: str,
-                reference: pd.DataFrame | None = None, created: dt.datetime | None = None) -> str:
+                comparison=None, created: dt.datetime | None = None) -> str:
     r, t = result, result.totals
     created = created or dt.datetime.now()
     ok = r.converged
@@ -116,9 +116,10 @@ def report_html(case_name: str, case_file: str, options, result, q_limits_text: 
         dead = len(b) - len(on)
         line += f"; {dead} bus(es) de-energized." if dead else "."
         h.append(f"<p>{line}</p>")
-    if reference is not None and len(reference) and "dvm_pu" in reference:
-        h.append(f"<p>Against the reference solution in the case file: max |ΔV| = "
-                 f"{reference.dvm_pu.abs().max():.2e} pu, max |Δθ| = {reference.dva_degree.abs().max():.2e}°.</p>")
+    if comparison is not None and comparison.usable:
+        color = "#1b7f2a" if comparison.all_ok else "#b00020"
+        h.append(f"<p><b>Reference check:</b> <span style='color:{color}'>{escape(comparison.headline())}</span>"
+                 + (f" <i>{escape(comparison.note)}</i>" if comparison.note else "") + "</p>")
     h.append(f"<p align=center><img src='chart:vprofile' width='{CHART_W}' height='{CHART_H}'></p>")
 
     h.append(f"<h3>Operating limit violations ({len(r.violations)})</h3>")
@@ -165,7 +166,7 @@ def report_html(case_name: str, case_file: str, options, result, q_limits_text: 
 
 
 def save_report_pdf(path: str | Path, case_name: str, case_file: str, options, result, q_limits_text: str,
-                    reference: pd.DataFrame | None = None) -> Path:
+                    comparison=None) -> Path:
     path = Path(path)
     chart, _ = voltage_profile_chart(result)
     image = chart_image(chart)
@@ -184,6 +185,6 @@ def save_report_pdf(path: str | Path, case_name: str, case_file: str, options, r
     area = writer.pageLayout().paintRectPoints()
     doc.setPageSize(QSizeF(PAGE_WIDTH, PAGE_WIDTH * area.height() / area.width()))
     doc.addResource(QTextDocument.ImageResource, QUrl("chart:vprofile"), image)
-    doc.setHtml(report_html(case_name, case_file, options, result, q_limits_text, reference))
+    doc.setHtml(report_html(case_name, case_file, options, result, q_limits_text, comparison))
     doc.print_(writer)
     return path

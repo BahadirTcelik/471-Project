@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from html import escape
 from pathlib import Path
 
 import numpy as np
@@ -17,12 +18,14 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QToolTip, QVBoxLayout, QWidget)
 
 from loadflow import CaseFormatError, Network, NetworkError, load_case, save_case
+from loadflow.compare import Comparison, compare_with_reference
 from loadflow.newton import SolverOptions
 from loadflow.results import LoadFlowResult
 from loadflow.schema import INPUT_TABLES
 from loadflow.solver import METHODS, run_load_flow
 
 from .charts import angle_profile_chart, bus_tooltip, profile_frame, voltage_profile_chart
+from .diagram import NetworkDiagram
 from .dialogs import AddElementDialog
 from .report import save_report_pdf
 from .table_models import RED, YELLOW, DataFrameModel, NetworkTableModel, delegates_for
@@ -144,13 +147,34 @@ class MainWindow(QMainWindow):
         self.res_models: dict[str, DataFrameModel] = {}
         self.res_views: list[QTableView] = []
         for key, title in [("bus", "Bus voltages"), ("line", "Lines"), ("transformer", "Transformers"),
-                           ("sources", "Generators / slack"), ("consumers", "Loads / shunts"),
-                           ("reference", "Reference check")]:
+                           ("sources", "Generators / slack"), ("consumers", "Loads / shunts")]:
             m = DataFrameModel()
             self.res_models[key] = m
             v = make_view(m)
             self.res_views.append(v)
             self.result_tabs.addTab(v, title)
+
+        # Reference check: our result against the Result_* tables stored in the case file
+        ref_tab = QWidget()
+        lay = QVBoxLayout(ref_tab)
+        lay.setContentsMargins(6, 6, 6, 6)
+        self.ref_label = QLabel("Run a load flow to compare it with the reference results in the case file.")
+        self.ref_label.setWordWrap(True)
+        self.ref_label.setTextFormat(Qt.RichText)
+        self.ref_summary = DataFrameModel()
+        ref_summary_view = make_view(self.ref_summary)
+        self.res_views.append(ref_summary_view)
+        self.ref_details = QTabWidget()
+        self._ref_detail_models: list[DataFrameModel] = []
+        split = QSplitter(Qt.Vertical)
+        split.addWidget(ref_summary_view)
+        split.addWidget(self.ref_details)
+        split.setSizes([260, 320])
+        lay.addWidget(self.ref_label)
+        lay.addWidget(split)
+        self.ref_tab = ref_tab
+        self.result_tabs.addTab(ref_tab, "Reference check")
+        self.comparison: Comparison | None = None
 
         # Convergence: chart + table
         self.chart_view = QChartView(); self.chart_view.setRenderHint(QPainter.Antialiasing)
@@ -174,6 +198,10 @@ class MainWindow(QMainWindow):
             prof.addWidget(v)
         prof.setSizes([680, 420])
         self.result_tabs.insertTab(1, prof, "Voltage profile")
+
+        # Network diagram: automatic single-line diagram, coloured with the result after a run
+        self.diagram = NetworkDiagram()
+        self.result_tabs.insertTab(2, self.diagram, "Network diagram")
 
         self.messages = QTextBrowser()
         self.result_tabs.addTab(self.messages, "Messages")
@@ -237,6 +265,11 @@ class MainWindow(QMainWindow):
             m.set_frame(pd.DataFrame())
         self._new_chart()
         self.messages.clear()
+        self.comparison = None
+        self.ref_summary.set_frame(pd.DataFrame())
+        self.ref_details.clear()
+        self.ref_label.setText("Run a load flow to compare it with the reference results in the case file.")
+        self.diagram.show_network(net, None, refit=True)
         self.summary.setHtml(f"<b>{net.name}</b> loaded.<br>{net.summary()}<br><br>Press <b>Run</b>.")
         self._set_enabled(True)
         self._update_title()
@@ -279,6 +312,8 @@ class MainWindow(QMainWindow):
                 pd.DataFrame({"violation": r.violations}).to_excel(xw, sheet_name="Violations", index=False)
             if r.solver.notes:
                 pd.DataFrame({"note": r.solver.notes}).to_excel(xw, sheet_name="Q limits", index=False)
+            if self.comparison is not None and self.comparison.usable:
+                self.comparison.summary.to_excel(xw, sheet_name="Reference check", index=False)
         self.statusBar().showMessage(f"Results exported to {fn}", 5000)
 
     def save_report(self):
@@ -298,13 +333,10 @@ class MainWindow(QMainWindow):
         fn, _ = QFileDialog.getSaveFileName(self, "Save report", str(default), "PDF (*.pdf)")
         if not fn:
             return
-        reference = None
-        if getattr(self, "ref_valid_at_run", False) and "Result_Node" in self.net.reference_results:
-            reference = self._reference_table()
         try:
             save_report_pdf(fn, self.net.name, self.path.name if self.path else "(not saved)",
                             self.run_options, self.result,
-                            self._q_limit_text().replace(" (see Messages)", ""), reference)
+                            self._q_limit_text().replace(" (see Messages)", ""), self.comparison)
         except OSError as e:
             QMessageBox.critical(self, "Cannot save report", str(e))
             return
@@ -358,6 +390,7 @@ class MainWindow(QMainWindow):
 
     def on_edited(self):
         self._refresh_inputs()
+        self.diagram.show_network(self.net, None)       # topology may have changed; results are stale
         if self.result is not None:
             self.result_stale = True
             self.summary.setHtml("<p style='background:#fff0be;padding:4px'><b>The system has been modified "
@@ -490,13 +523,14 @@ class MainWindow(QMainWindow):
                                                   "va_degree", "min_q_mvar", "max_q_mvar"]], q_limit)
         cons = pd.concat([r.load.assign(kind="Load"), r.shunt.assign(kind="Shunt")], ignore_index=True)
         self.res_models["consumers"].set_frame(cons[["kind", "id", "name", "node", "p_mw", "q_mvar"]])
-        self.res_models["reference"].set_frame(self._reference_table())
+        self._show_reference()
 
         h = r.solver.history
         self.res_models["convergence"].set_frame(pd.DataFrame({"iteration": range(len(h)),
                                                                "max |mismatch| (pu)": h}))
         self._plot_convergence({self.run_options.method: h})
         self._plot_profiles()
+        self.diagram.show_network(self.net, self.result)
 
         msgs = [f"<p><b>{self.run_options.method}: {r.solver.message}</b></p>"]
         if r.solver.notes:
@@ -517,16 +551,40 @@ class MainWindow(QMainWindow):
         self.result_tabs.setCurrentIndex(0)
         self.statusBar().showMessage(r.solver.message, 8000)
 
-    def _reference_table(self) -> pd.DataFrame:
-        if not self.ref_valid_at_run or "Result_Node" not in self.net.reference_results:
-            return pd.DataFrame({"info": ["The case was modified (or has no reference results): "
-                                          "nothing to compare with."]})
-        ref = pd.DataFrame(self.net.reference_results["Result_Node"]).set_index("node")
-        b = self.result.bus.set_index("name")
-        ref = ref.loc[b.index]
-        return pd.DataFrame({"bus": b.index, "vm_pu": b.vm_pu.values, "vm_ref": ref.vm_pu.values,
-                             "dvm_pu": (b.vm_pu - ref.vm_pu).values, "va_degree": b.va_degree.values,
-                             "va_ref": ref.va_degree.values, "dva_degree": (b.va_degree - ref.va_degree).values})
+    def _show_reference(self):
+        """Reference check tab: a verdict, one row per compared quantity, and per-element details."""
+        c = self.comparison = compare_with_reference(self.net, self.result, self.ref_valid_at_run,
+                                                     self.run_options.enforce_q_limits)
+        color = "#1b7f2a" if c.all_ok else ("#b00020" if c.usable else "#555555")
+        text = f"<b style='color:{color}'>{escape(c.headline())}</b>"
+        if c.usable and c.note:
+            text += f"<br><span style='color:#a15c00'>{escape(c.note)}</span>"
+        if c.usable:
+            text += ("<br><span style='color:#555555'>Each row: the largest difference between this program "
+                     "and the reference solution stored in the case file, and where it occurs. Tolerances: "
+                     "1e-6 pu, 1e-5°, 1e-4 MW / MVAR / %, 1e-6 kA. Element by element below; red rows differ."
+                     "</span>")
+        self.ref_label.setText(text)
+        s = c.summary
+        if len(s):
+            show = pd.DataFrame({
+                "table": s.table, "quantity": s.quantity, "unit": s.unit, "elements": s.elements,
+                "max |difference|": ["–" if not np.isfinite(x) else f"{x:.2e}" for x in s.max_abs_diff],
+                "where": s["where"], "tolerance": [f"{t:g}" for t in s.tolerance],
+                "result": np.where(s.ok, "match", "DIFFERENT")})
+            self.ref_summary.set_frame(show, lambda row: RED if row["result"] != "match" else None)
+        else:
+            self.ref_summary.set_frame(pd.DataFrame())
+        self.ref_details.clear()
+        self._ref_detail_models = []
+        for title, det in c.details.items():
+            m = DataFrameModel()
+            m.set_frame(det, lambda row: None if row["match"] else RED)
+            v = make_view(m)
+            v.resizeColumnsToContents()
+            self._ref_detail_models.append(m)
+            n_bad = int((~det["match"]).sum())
+            self.ref_details.addTab(v, title + (f" ({n_bad} differ)" if n_bad else ""))
 
     def _new_chart(self):
         """A fresh chart for every run (simpler and more reliable than removing old axes)."""
@@ -619,10 +677,13 @@ class MainWindow(QMainWindow):
             lo, hi = r.bus.loc[vm.idxmin()], r.bus.loc[vm.idxmax()]
             rows += [("", ""), ("Lowest |V|", f"{lo.vm_pu:.4f} pu at {lo['name']}"),
                      ("Highest |V|", f"{hi.vm_pu:.4f} pu at {hi['name']}")]
-        if getattr(self, "ref_valid_at_run", False) and "Result_Node" in self.net.reference_results:
-            ref = self._reference_table()
-            rows += [("", ""), ("Max |ΔV| vs reference", f"{ref.dvm_pu.abs().max():.2e} pu"),
-                     ("Max |Δθ| vs reference", f"{ref.dva_degree.abs().max():.2e}°")]
+        c = self.comparison
+        if c is not None and c.usable:
+            verdict = (f"<span style='color:#1b7f2a'>all {c.n_quantities} quantities match</span>" if c.all_ok else
+                       f"<span style='color:#b00020'>{c.n_quantities - c.n_ok} of {c.n_quantities} differ</span>")
+            rows += [("", ""), ("Reference check", verdict + " (see tab)"),
+                     ("Max |ΔV|, |Δθ| vs reference", f"{c.max_diff('Buses', 'vm_pu'):.1e} pu, "
+                                                     f"{c.max_diff('Buses', 'va_degree'):.1e}°")]
         rows += [("", ""), ("Limit violations", f"{len(r.violations)} (see Messages)")]
         html = "<table cellspacing=3>" + "".join(f"<tr><td>{a}</td><td>{b}</td></tr>" for a, b in rows) + "</table>"
         return html
