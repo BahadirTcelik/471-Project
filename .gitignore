@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+build/
+*.spec.bak
+.idea/
+.vscode/
+# PyInstaller output: only the final .exe in release/ is committed
+dist/
+
+# The .exe is >100 MB (GitHub limit): upload it as a GitHub Release asset instead
+release/
+*.exe
