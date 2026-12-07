@@ -232,6 +232,17 @@ class Network:
             if (vm <= 0).any():
                 errors.append(f"{label}: vm_pu must be positive")
 
+        # Limits given the wrong way round. Generator Q limits are used by the Q-limit option, so
+        # they are an error; the other limits are not used by the load flow, so only a warning.
+        # A missing limit (NaN) never compares as greater, so it passes.
+        for label, df in [("Generator", gens), ("ExternalGrid", eg)]:
+            for _, g in df.iterrows():
+                for lo, hi, unit in [("min_q_mvar", "max_q_mvar", "MVAR"), ("min_p_mw", "max_p_mw", "MW")]:
+                    if g[lo] > g[hi]:
+                        text = (f"{label} {g['id']}: {lo} ({g[lo]:g} {unit}) is greater than "
+                                f"{hi} ({g[hi]:g} {unit})")
+                        (errors if label == "Generator" and unit == "MVAR" else warnings).append(text)
+
         lines = self.tables["Line"]
         for _, ln in lines.iterrows():
             if ln["from_node"] == ln["to_node"]:

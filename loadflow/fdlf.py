@@ -1,4 +1,4 @@
-"""Fast Decoupled load flow, XB version (Stott & Alsac).
+"""Fast Decoupled load flow (Stott & Alsac), XB and BX versions.
 
 Starting point is the Newton–Raphson system [[H, N], [M, L]]. In a transmission network
   * r << x, so P depends mainly on θ and Q mainly on |V|  →  N ≈ 0, M ≈ 0  (decoupling)
@@ -8,16 +8,21 @@ which leaves two small, CONSTANT, real matrices:
     ΔP / |V| = B'  Δθ        (PV + PQ buses)
     ΔQ / |V| = B'' Δ|V|      (PQ buses)
 
-XB version:
-  B'  : series reactance only — r = 0, no shunts (line charging, magnetizing, shunt elements),
-        tap ratios = 1. It describes how active power "flows over" the reactances.
-  B'' : -Im(Ybus) of the full model (r, shunts and tap magnitudes included), phase shift removed.
-        Shunts and taps change Q, so they must stay in the Q equation.
+In both versions B' has no shunts and tap ratios = 1 (they hardly affect P), while B'' keeps the
+shunts and tap magnitudes (they change Q) but not the phase shift. The versions differ only in
+where the series resistance r is dropped (van Amerongen, 1989):
+
+    XB:  B' = 1/x  (r dropped)            B'' = full series admittance 1/(r + jx)
+    BX:  B' = full 1/(r + jx)              B'' = 1/x  (r dropped)
+
+XB is the classic choice. BX tends to behave better when some branches have a high R/X ratio,
+where the assumption r << x is weakest.
 
 B' and B'' are factorized ONCE; every iteration is then two cheap triangular solves.
 The method needs more iterations than NR (convergence is linear, not quadratic) but each
 iteration is much cheaper: no Jacobian is built and nothing is re-factorized.
-The mismatch equations are the exact ones, so it converges to exactly the same solution.
+The mismatch equations are the exact ones, so it converges to exactly the same solution;
+B' and B'' only decide how fast, and whether, it gets there.
 """
 
 from __future__ import annotations
@@ -31,34 +36,70 @@ from scipy.sparse.linalg import splu
 from .newton import SolverOptions, SolverResult, initial_voltage, mismatch
 from .ybus import SystemModel, transformer_branch
 
+SCHEMES = ("XB", "BX")
 
-def b_prime(model: SystemModel) -> sp.csr_matrix:
-    """B' (XB): 1/x of every branch, no shunts, no taps."""
+
+def decoupling_reactance(z: np.ndarray) -> np.ndarray:
+    """Series reactance x used wherever the method needs 1/x.
+
+    A branch with (almost) no reactance — a purely resistive line, or a transformer with
+    vkr_percent = vk_percent — has no usable 1/x. Its impedance magnitude |z| is used instead, which
+    keeps B' and B'' finite. The mismatches are exact, so this can only change how fast (or whether)
+    FDLF converges, never the converged answer. A network with such branches strains the
+    decoupling assumption anyway; if FDLF fails there, its message points to Newton-Raphson.
+    """
+    x = z.imag
+    no_x = np.abs(x) <= 1e-6 * np.abs(z)
+    return np.where(no_x, np.abs(z), x)
+
+
+def _assemble(n, f, t, yff, yft, ytf, ytt, diag=None) -> sp.csr_matrix:
+    rows, cols, vals = [f, f, t, t], [f, t, f, t], [yff, yft, ytf, ytt]
+    if diag is not None:
+        rows.append(np.arange(n)); cols.append(np.arange(n)); vals.append(diag)
+    return sp.coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))),
+                         shape=(n, n)).tocsr()
+
+
+def b_prime(model: SystemModel, scheme: str = "XB") -> sp.csr_matrix:
+    """B': series branches only (no shunts, tap ratios = 1).
+    XB: 1/x of every branch.  BX: -Im of the full series admittance 1/(r + jx)."""
     br = model.branches
-    x = (1.0 / br.ys).imag                 # series reactance of the π-model
-    if np.any(x == 0):
-        raise ValueError("Fast Decoupled: a branch has zero series reactance")
-    b = 1.0 / x
-    n = model.n
-    rows = np.concatenate([br.f, br.t, br.f, br.t])
-    cols = np.concatenate([br.f, br.t, br.t, br.f])
-    vals = np.concatenate([b, b, -b, -b])
-    return sp.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr()
+    ys = 1.0 / (1j * decoupling_reactance(1.0 / br.ys)) if scheme == "XB" else br.ys
+    return -_assemble(model.n, br.f, br.t, ys, -ys, -ys, ys).imag
 
 
-def b_double_prime(model: SystemModel) -> sp.csr_matrix:
-    """B'' (XB): -Im(Ybus) with the full branch model, but phase shift removed (t → |t|)."""
+def b_double_prime(model: SystemModel, scheme: str = "XB") -> sp.csr_matrix:
+    """B'': -Im(Ybus) with shunts and tap magnitudes, phase shift removed (t → |t|).
+    XB: full series admittance 1/(r + jx).  BX: series resistance dropped (1/x)."""
     br = model.branches
-    yff, yft, ytf, ytt = transformer_branch(br.ys, br.ysh, np.abs(br.tap))
-    n = model.n
-    rows = np.concatenate([br.f, br.f, br.t, br.t, np.arange(n)])
-    cols = np.concatenate([br.f, br.t, br.f, br.t, np.arange(n)])
-    vals = np.concatenate([yff, yft, ytf, ytt, model.y_shunt_bus])
-    return -sp.coo_matrix((vals, (rows, cols)), shape=(n, n)).tocsr().imag
+    ys = br.ys if scheme == "XB" else 1.0 / (1j * decoupling_reactance(1.0 / br.ys))
+    yff, yft, ytf, ytt = transformer_branch(ys, br.ysh, np.abs(br.tap))
+    return -_assemble(model.n, br.f, br.t, yff, yft, ytf, ytt, model.y_shunt_bus).imag
+
+
+def failure_hint(model: SystemModel, scheme: str) -> str:
+    """One sentence for the user when FDLF fails: the worst R/X ratio and what to try instead."""
+    br = model.branches
+    if len(br.ys) == 0:
+        return " Try Newton-Raphson."
+    z = 1.0 / br.ys
+    no_x = np.abs(z.imag) <= 1e-6 * np.abs(z)
+    rx = np.where(no_x, np.inf, np.abs(z.real) / np.where(no_x, 1.0, np.abs(z.imag)))
+    k = int(np.argmax(rx))
+    where = f"{'Line' if br.kind[k] == 'line' else 'Transformer'} {br.elem_id[k]}"
+    bx = " or the BX scheme" if scheme == "XB" else ""
+    if rx[k] >= 1:
+        worst = "no reactance" if np.isinf(rx[k]) else f"R/X = {rx[k]:.2f}"
+        return (f" Highest R/X: {where} ({worst}); the FDLF assumption r << x is weak here."
+                f" Try Newton-Raphson{bx}.")
+    return f" Try Newton-Raphson{bx}."
 
 
 def solve_fast_decoupled(model: SystemModel, options: SolverOptions | None = None,
-                         V0: np.ndarray | None = None) -> SolverResult:
+                         V0: np.ndarray | None = None, scheme: str = "XB") -> SolverResult:
+    if scheme not in SCHEMES:
+        raise ValueError(f"Unknown Fast Decoupled scheme '{scheme}', use one of {SCHEMES}")
     opt = options or SolverOptions()
     start = time.perf_counter()
     pv, pq = model.pv, model.pq
@@ -74,13 +115,15 @@ def solve_fast_decoupled(model: SystemModel, options: SolverOptions | None = Non
 
     # Factorize once (this is the whole point of the method)
     try:
-        Bp = b_prime(model)[pvpq][:, pvpq].tocsc()
-        Bpp = b_double_prime(model)[pq][:, pq].tocsc()
+        Bp = b_prime(model, scheme)[pvpq][:, pvpq].tocsc()
+        Bpp = b_double_prime(model, scheme)[pq][:, pq].tocsc()
         lu_p = splu(Bp) if len(pvpq) else None
         lu_pp = splu(Bpp) if len(pq) else None
     except (RuntimeError, ValueError) as e:      # singular B' / B''
         V = np.where(model.energized, V, np.nan)
-        return SolverResult(False, 0, V, [], time.perf_counter() - start, f"Fast Decoupled: {e}")
+        return SolverResult(False, 0, V, [], time.perf_counter() - start,
+                            f"Fast Decoupled ({scheme}): B' or B'' cannot be factorized ({e})."
+                            + failure_hint(model, scheme))
 
     def scaled_mismatch(V):
         return (V * np.conj(model.Ybus @ V) - model.Sspec) / np.where(np.abs(V) > 0, np.abs(V), 1)
@@ -92,14 +135,14 @@ def solve_fast_decoupled(model: SystemModel, options: SolverOptions | None = Non
         norm = float(np.max(np.abs(F))) if F.size else 0.0
         history.append(norm)
         if not np.isfinite(norm) or norm > 1e10:
-            message = f"Diverged at iteration {it} (mismatch {norm:.3g} pu)"
+            message = f"Diverged at iteration {it} (mismatch {norm:.3g} pu)."
             break
         if norm < opt.tolerance:
             converged = True
             message = f"Converged in {it} iterations (max mismatch {norm:.2e} pu)"
             break
         if it == opt.max_iterations:
-            message = f"Did not converge in {opt.max_iterations} iterations (max mismatch {norm:.3g} pu)"
+            message = f"Did not converge in {opt.max_iterations} iterations (max mismatch {norm:.3g} pu)."
             break
 
         # P–θ half iteration
@@ -113,6 +156,8 @@ def solve_fast_decoupled(model: SystemModel, options: SolverOptions | None = Non
             Vm[pq] -= lu_pp.solve(dQ)
             V = Vm * np.exp(1j * Va)
 
+    if not converged:
+        message += failure_hint(model, scheme)
     V = np.where(model.energized, V, np.nan)
     return SolverResult(converged=converged, iterations=len(history) - 1, V=V, history=history,
                         elapsed_s=time.perf_counter() - start, message=message)
